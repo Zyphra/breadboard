@@ -1986,13 +1986,17 @@ def session_names(workspace: Path) -> list[str]:
                 workspace / ".breadboard",
                 session_directory(workspace),
             ):
-                handles.append(
-                    AnchoredStorage.windows_handle(
+                try:
+                    handle = AnchoredStorage.windows_handle(
                         path,
                         directory=True,
                         create=False,
                     )
-                )
+                except FileNotFoundError:
+                    if not handles:  # The workspace itself must exist.
+                        raise
+                    return names
+                handles.append(handle)
             directory = session_directory(workspace)
             for name in os.listdir(directory):
                 try:
@@ -2029,13 +2033,15 @@ def session_names(workspace: Path) -> list[str]:
     ]
     try:
         for component in (".breadboard", "sessions"):
-            descriptors.append(
-                AnchoredStorage.open_directory(
+            try:
+                fd = AnchoredStorage.open_directory(
                     descriptors[-1],
                     component,
                     create=False,
                 )
-            )
+            except FileNotFoundError:
+                return names
+            descriptors.append(fd)
         for name in os.listdir(descriptors[-1]):
             try:
                 metadata = os.stat(

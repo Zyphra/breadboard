@@ -3,6 +3,8 @@ import json
 import os
 import shlex
 import uuid
+import sys
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 
 from breadboard.product.harness.lock import load_lock, lock_path, sha256_json
@@ -201,7 +203,8 @@ def run(a):
         a._workspace = w
         if getattr(a, "local", False):
             try:
-                with local_server(w) as server:
+                progress = redirect_stdout(sys.stderr) if getattr(a, "json", False) else nullcontext()
+                with progress, local_server(w) as server:
                     a.server = server
                     return _server(a)
             except ModuleNotFoundError as e:
@@ -215,6 +218,19 @@ def run(a):
                         "install BreadBoard with local runtime support or use --server"
                     ],
                     status="blocked",
+                )
+            except OSError as e:
+                from breadboard_engine.provider_broker.store import _StoragePathError
+
+                if not isinstance(e, _StoragePathError) or e.operation != "ancestor-mode":
+                    raise
+                return OperationResult.failure(
+                    ["harness", "run"],
+                    4,
+                    "ancestor-mode",
+                    f"Credential store ancestor {e.path} is group- or world-writable.",
+                    "harness.run",
+                    "Use a private HOME with no group- or world-writable ancestors.",
                 )
         return _server(a)
     except Exception as e:
