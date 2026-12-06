@@ -242,6 +242,18 @@ class DurableChildFactory:
             ):
                 states.append(state)
         return tuple(sorted(states, key=lambda state: state.child_session_id))
+    def _managed_ray(self, family: str) -> RayJobAdapter | None:
+        adapter = self.adapters.get(family)
+        return adapter if isinstance(adapter, RayJobAdapter) and adapter.managed_local else None
+
+    def _require_bound_tree(self, state: ChildState, *, descendants: bool = False) -> None:
+        adapter = self._managed_ray(state.adapter_family)
+        if adapter is not None:
+            adapter.require_retained_actor(state.execution_target)
+        if descendants and self._has_propagating_descendants(state):
+            for child in self.child_states(parent_work_item_id=state.child_work_item_id):
+                self._require_bound_tree(child, descendants=True)
+
     def prepare_cancel_tree(
         self,
         *,
@@ -340,6 +352,7 @@ class DurableChildFactory:
         while queue:
             parent_id = queue.pop(0)
             for state in by_parent.get(parent_id, ()):
+                self._require_bound_tree(state)
                 descendants.append(state)
                 try:
                     child_work = WorkItem.restore(
@@ -985,6 +998,8 @@ class DurableChildFactory:
     ) -> ChildActivation:
         if spec.adapter_family not in self.adapters:
             raise ChildError(f"child adapter family is not registered: {spec.adapter_family}")
+        if managed := self._managed_ray(spec.adapter_family):
+            managed.require_created_head()
         parent_product = self._owner_session(parent_session_id)
         if parent_product.read_model.status != "running":
             raise ChildError("parent Product Session is not running")
@@ -1188,7 +1203,7 @@ class DurableChildFactory:
                 child_handle=self._child_handle(state, spec),
                 scope_fence=scope_fence,
             )
-            state = self._launch(state, activation, spec)
+            state = self._launch(state, activation, spec, fresh=True)
             return replace(
                 activation,
                 recovery_ref=state.recovery_ref,
@@ -1396,6 +1411,7 @@ class DurableChildFactory:
         if attempt_id is None:
             raise ExpectedRevisionConflict("result preparation requires an attempt identity")
         state = self._record_state(child_session_id)
+        self._require_bound_tree(state)
         if attempt_id != state.attempt_id:
             raise ExpectedRevisionConflict("stale child attempt")
         if state.terminal_count:
@@ -1548,6 +1564,7 @@ class DurableChildFactory:
             ),
         ):
             state = self._record_state(child_session_id)
+            self._require_bound_tree(state)
             has_propagating_descendants = self._has_propagating_descendants(state)
             if not has_propagating_descendants:
                 return self._cancel(
@@ -1591,6 +1608,7 @@ class DurableChildFactory:
         reason: str,
     ) -> ChildState:
         state = self._record_state(state.child_session_id)
+        self._require_bound_tree(state, descendants=True)
         if state.revision != expected_revision:
             raise ExpectedRevisionConflict(
                 f"stale child revision: expected {expected_revision}, actual {state.revision}"
@@ -1740,6 +1758,7 @@ class DurableChildFactory:
         if attempt_id is None:
             raise ExpectedRevisionConflict("settlement requires an attempt identity")
         state = self._record_state(child_session_id)
+        self._require_bound_tree(state)
         if attempt_id != state.attempt_id:
             raise ExpectedRevisionConflict("stale child attempt")
         if state.terminal_count:
@@ -2148,8 +2167,10 @@ class DurableChildFactory:
         return next_state, envelope
 
     def _launch(
-        self, state: ChildState, activation: ChildActivation, spec: ChildSpec
+        self, state: ChildState, activation: ChildActivation, spec: ChildSpec, *, fresh: bool = False
     ) -> ChildState:
+        if not fresh and self._managed_ray(state.adapter_family) is not None:
+            raise ChildError("Recovery cannot create a managed Ray actor")
         state = self._final_launch_fence(state)
         if state.terminal_count:
             return state
@@ -2220,6 +2241,12 @@ class DurableChildFactory:
             else None
         )
         existing_attempt = attempt is not None and attempt.attempt_id != state.attempt_id
+        if self._managed_ray(state.adapter_family) is not None and (
+            existing_attempt or attempt is None or (
+                snapshot.retry_policy.allows(reason) and len(snapshot.attempts) < snapshot.retry_policy.max_attempts
+            )
+        ):
+            raise ChildError("Recovery cannot start a replacement managed Ray attempt")
         if existing_attempt:
             if callable(cleanup_handoff):
                 cleanup_handoff(state.execution_target)
@@ -2409,6 +2436,7 @@ class DurableChildFactory:
                 state = self._record_state(child_session_id)
                 if state.recovery_ref != recovery_ref:
                     raise ExpectedRevisionConflict("stale child recovery reference")
+                self._require_bound_tree(state, descendants=True)
                 if (
                     state.cancellation_requested
                     and self._has_propagating_descendants(state)
@@ -3061,6 +3089,9 @@ class DurableChildReconciler:
                     or retained.get("root_session_id") != expected_root_session
                 ):
                     continue
+                for adapter in self._adapters:
+                    if isinstance(adapter, RayJobAdapter) and adapter.managed_local and retained.get("adapter_family") == adapter.family:
+                        adapter.require_retained_actor(ChildState.from_retained(retained).execution_target)
                 descendant_session_ids.add(candidate.session_id)
                 recovery_ref = retained.get("recovery_ref")
                 if isinstance(recovery_ref, str) and recovery_ref.strip():

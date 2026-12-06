@@ -53,6 +53,7 @@ from .engine_identity_config import (
     P30_SESSION_BASELINE_HTTP,
     P30_SESSION_EVENT_STREAM_CONTRACT,
     get_engine_process_identity,
+    get_launch_bootstrap_verifier,
     engine_source_artifact_sha256,
     p30_session_contract_schema,
 )
@@ -729,6 +730,10 @@ def _initialize_local_ray(ray: Any) -> None:
             overrides={"RAY_DISABLE_DASHBOARD": "1"}
         ):
             ray.init(address="local", include_dashboard=False)
+            if get_launch_bootstrap_verifier() is not None:
+                from breadboard.product.runtime._child_ray_adapter import RayJobAdapter
+
+                RayJobAdapter.record_created_head(ray)
     finally:
         for managed_signal, handler in previous_handlers.items():
             signal.signal(managed_signal, handler)
