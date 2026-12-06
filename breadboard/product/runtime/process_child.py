@@ -14,7 +14,7 @@ from pathlib import Path
 def entry_command(executable: str = sys.executable) -> tuple[str, ...]:
     if getattr(sys, "frozen", False):
         return executable, "--process-child"
-    return executable, str(Path(__file__).resolve())
+    return executable, "-B", str(Path(__file__).resolve())
 
 
 def main(arguments: Sequence[str] | None = None) -> int:

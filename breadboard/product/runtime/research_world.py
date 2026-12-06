@@ -141,14 +141,17 @@ def _ray_runtime(address: str, namespace: str) -> Any:
     except ImportError as error:
         raise RuntimeError("Ray is not installed for the requested world") from error
     if address == "local":
-        ray.init(
-            address="local",
-            namespace=namespace,
-            num_cpus=1,
-            include_dashboard=False,
-            log_to_driver=False,
-            logging_level="ERROR",
-        )
+        from breadboard_engine.security.child_environment import sanitized_process_environment
+
+        with sanitized_process_environment(overrides={"PYTHONDONTWRITEBYTECODE": "1"}):
+            ray.init(
+                address="local",
+                namespace=namespace,
+                num_cpus=1,
+                include_dashboard=False,
+                log_to_driver=False,
+                logging_level="ERROR",
+            )
     else:
         ray.init(
             address=address,

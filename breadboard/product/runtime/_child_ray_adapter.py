@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -12,12 +13,59 @@ from breadboard.product.runtime._child_state import ChildActivation, ChildError,
 from breadboard.product.runtime.artifacts import ArtifactRef, ArtifactStore
 
 
+class ManagedRayBindingError(ChildError):
+    def __init__(self, cause: str) -> None:
+        super().__init__(f"managed_ray_binding_refused: {cause}. Actor and recovery state preserved. "
+                         "Drain or export work before stopping the old cluster; restart under the managed install.")
+
+
 class RayJobAdapter:
     family = "ray-agent-job"
     absence_is_terminal = True
     _actor_namespace_prefix = "breadboard-durable-children-v1"
 
-    def __init__(self, orchestrator: Any, *, actor_launcher: Any | None = None) -> None:
+    _created_head: tuple[int, Any] | None = None
+    _owned: dict[tuple[str, str], Any] = {}
+
+    @classmethod
+    def record_created_head(cls, ray: Any) -> None:
+        from ray._private.authentication.authentication_utils import is_token_auth_enabled
+
+        node = ray._private.worker.global_worker.node
+        if not node.is_head() or not is_token_auth_enabled():
+            raise ManagedRayBindingError("local head creation was not authenticated")
+        cls._created_head = os.getpid(), node
+        cls._owned.clear()
+
+    @classmethod
+    def require_created_head(cls) -> None:
+        import ray
+
+        if not ray.is_initialized() or cls._created_head != (os.getpid(), ray._private.worker.global_worker.node):
+            raise ManagedRayBindingError("this process does not own the connected head")
+
+    def _bound_actor(self, job_id: str, workspace: Path | None) -> Any:
+        import ray
+
+        self.require_created_head()
+        if workspace is None or (key := self._actor_key(job_id, workspace)) not in self._owned:
+            raise ManagedRayBindingError("no actor binding for this job and workspace")
+        actor = self._owned[key]
+        try:
+            live = ray.get_actor(self._actor_name(job_id), namespace=self._actor_namespace(workspace))
+        except ValueError as error:
+            if actor is None:  # This process already released this actor.
+                return None
+            raise ManagedRayBindingError("bound actor is absent") from error
+        if actor is None or live._actor_id != actor._actor_id:
+            raise ManagedRayBindingError("actor identity changed")
+        return actor
+
+    def require_retained_actor(self, target: Mapping[str, Any]) -> None:
+        self._bound_actor(str(target.get("ref", "")).removeprefix("job:"), self._target_workspace(target))
+
+    def __init__(self, orchestrator: Any, *, actor_launcher: Any | None = None, managed_local: bool = False) -> None:
+        self.managed_local = managed_local
         self.orchestrator = orchestrator
         self._default_actor_launcher = actor_launcher is None
         self._actor_launcher = self._launch_actor if self._default_actor_launcher else actor_launcher
@@ -107,6 +155,15 @@ class RayJobAdapter:
             return None
         return str(value) if isinstance(value, str) else None
 
+    @staticmethod
+    def _managed_runtime_env(runtime_env: Mapping[str, Any] | None) -> dict[str, Any]:
+        env = dict(runtime_env or {})
+        values = dict(env.get("env_vars", {}))
+        if values.setdefault("PYTHONDONTWRITEBYTECODE", "1") != "1":
+            raise ChildError("managed local Ray actor requires PYTHONDONTWRITEBYTECODE=1")
+        env["env_vars"] = values
+        return env
+
     def _launch_actor(
         self, job_id: str, workspace: Path, task: str, artifact_store_root: str | None = None
     ) -> Any:
@@ -114,6 +171,8 @@ class RayJobAdapter:
         from breadboard_engine.orchestration.agent_session import OpenCodeAgent
 
         name = self._actor_name(job_id)
+        if self.managed_local:
+            self.require_created_head()
         try:
             actor = ray.get_actor(
                 name,
@@ -121,15 +180,26 @@ class RayJobAdapter:
             )
         except ValueError:
             root = artifact_store_root or str(workspace / ".breadboard" / "artifacts")
+            options = {}
+            if self.managed_local:
+                options["runtime_env"] = self._managed_runtime_env(OpenCodeAgent._default_options.get("runtime_env"))
             actor = OpenCodeAgent.options(
                 name=name,
                 namespace=self._actor_namespace(workspace),
                 lifetime="detached",
+                **options,
             ).remote(str(workspace), artifact_store_root=root)
+            if self.managed_local:
+                self._owned[self._actor_key(job_id, workspace)] = actor
+        else:
+            if self.managed_local:
+                actor = self._bound_actor(job_id, workspace)
         self._submit_invocation(actor, self._invocation_id(job_id), task)
         return actor
 
     def _lookup_actor(self, job_id: str, workspace: Path | None) -> Any | None:
+        if self.managed_local:
+            return self._bound_actor(job_id, workspace)
         if workspace is None:
             return None
         key = self._actor_key(job_id, workspace)
@@ -166,7 +236,18 @@ class RayJobAdapter:
             return None
 
     def recover(self, target: Mapping[str, Any]) -> ExecutionTarget | None:
-        job_id = str(target.get("ref", "")).removeprefix("job:")
+        ref = target.get("ref")
+        if not isinstance(ref, str) or not ref.startswith("job:"):
+            return None
+        job_id = ref[4:]
+        if not job_id.strip():
+            return None
+        metadata = target.get("metadata")
+        if not isinstance(metadata, Mapping):
+            return None
+        job_data = metadata.get("job")
+        if not isinstance(job_data, Mapping) or job_data.get("job_id") != job_id:
+            return None
         workspace = self._target_workspace(target)
         manager_job_id = self._manager_job_id(job_id, workspace)
         actor = self._lookup_actor(job_id, workspace)
@@ -174,15 +255,9 @@ class RayJobAdapter:
         if invocation_missing:
             actor = None
         job = self.orchestrator.job_manager.get(manager_job_id)
-        metadata = target.get("metadata")
-        if not isinstance(metadata, Mapping):
-            return None
-        job_data = metadata.get("job")
-        if not isinstance(job_data, Mapping) or job_data.get("job_id") != job_id:
-            return None
         if invocation_missing or (actor is None and (job is None or job.state not in {"completed", "failed", "killed"})):
             return None
-        return ExecutionTarget(str(target.get("ref") or ""), volatile_handle=actor, metadata=dict(metadata))
+        return ExecutionTarget(ref, volatile_handle=actor, metadata=dict(metadata))
 
 
     def _restore_job(self, target: Mapping[str, Any], job_id: str) -> None:
@@ -225,7 +300,7 @@ class RayJobAdapter:
         key = self._actor_key(job_id, workspace)
         if key in self._released_actor_ids:
             return True
-        actor = self._actors.pop(key, None)
+        actor = self._bound_actor(job_id, workspace) if self.managed_local else self._actors.pop(key, None)
         is_actor_handle = False
         if actor is None:
             actor = self._lookup_actor(job_id, workspace)
@@ -243,6 +318,8 @@ class RayJobAdapter:
         except BaseException:
             if is_actor_handle:
                 return False
+        if self.managed_local:
+            self._owned[key] = None
         self._released_actor_ids.add(key)
         return True
 
@@ -330,7 +407,7 @@ class RayJobAdapter:
             raise ChildError(
                 f"Ray job {job_id} is already terminal ({job.state})"
             )
-        actor = self._lookup_actor(job_id, workspace)
+        actor = None if self.managed_local else self._lookup_actor(job_id, workspace)
         try:
             if actor is None:
                 if self._default_actor_launcher:
@@ -340,7 +417,7 @@ class RayJobAdapter:
             else:
                 self._submit_invocation(actor, invocation_id, spec.task)
         except BaseException:
-            if self._lookup_actor(job_id, workspace) is None:
+            if not self.managed_local and self._lookup_actor(job_id, workspace) is None:
                 self.orchestrator.mark_job_failed(manager_job_id)
             raise
         self._actors[self._actor_key(job_id, workspace)] = actor

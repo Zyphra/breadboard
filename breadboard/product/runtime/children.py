@@ -1514,7 +1514,7 @@ class DurableChildFactory:
                     )
                 )
             elif descendant.cancellation_requested:
-                settled.append(self._reconcile(descendant.recovery_ref))
+                settled.append(self._reconcile(descendant))
             else:
                 settled.append(
                     self._cancel(
@@ -2407,6 +2407,8 @@ class DurableChildFactory:
             )
             with self._product_transition_guard(*transition_ids):
                 state = self._record_state(child_session_id)
+                if state.recovery_ref != recovery_ref:
+                    raise ExpectedRevisionConflict("stale child recovery reference")
                 if (
                     state.cancellation_requested
                     and self._has_propagating_descendants(state)
@@ -2416,12 +2418,9 @@ class DurableChildFactory:
                         expected_revision=state.revision,
                         reason=state.cancellation_reason or "operator request",
                     )
-                return self._reconcile(recovery_ref)
-    def _reconcile(self, recovery_ref: str) -> ChildState:
-        child_session_id, _ = _recovery_parts(recovery_ref)
-        state = self._record_state(child_session_id)
-        if state.recovery_ref != recovery_ref:
-            raise ExpectedRevisionConflict("stale child recovery reference")
+                return self._reconcile(state)
+    def _reconcile(self, state: ChildState) -> ChildState:
+        child_session_id = state.child_session_id
         if state.terminal_count:
             self._repair_terminal_owners(state)
             if not state.joined:

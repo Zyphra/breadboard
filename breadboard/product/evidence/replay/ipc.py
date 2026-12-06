@@ -280,6 +280,7 @@ class SandboxedReplayWorker:
             (
                 sys.executable,
                 "-I",
+                "-B",
                 "-m",
                 "breadboard.product.evidence.replay.worker_entrypoint",
             ),
