@@ -702,6 +702,7 @@ def build_restricted_process_command(
         wrapper: list[str] = [
             sys.executable,
             "-I",
+            "-B",
             str(helper),
             "--workspace",
             str(root),

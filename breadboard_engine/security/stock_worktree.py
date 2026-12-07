@@ -113,7 +113,7 @@ def _verify_pointer_provenance(marker, git_directory, common, directory, candida
     if not git_directory.resolve().is_relative_to(modules) or git_directory.resolve() == modules:
         raise ProcessIsolationUnavailable("Stock git metadata is not under the superproject modules directory")
     command, child_env = build_restricted_process_command(
-        [sys.executable, "-I", "-c", _MODULE_PROBE, str(git_directory)],
+        [sys.executable, "-I", "-B", "-c", _MODULE_PROBE, str(git_directory)],
         workspace=directory, shell=False, environment=environment, protected_paths=protected_paths,
         read_only_worktree_root=candidate, read_only_git_metadata_roots=(git_directory,),
     )
@@ -125,7 +125,7 @@ def _verify_pointer_provenance(marker, git_directory, common, directory, candida
 
 def _read_pointer(pointer, kind, directory, candidate, environment, isolated_home, protected_paths, timeout, git_roots):
     command, child_env = build_restricted_process_command(
-        [sys.executable, "-I", "-c", _POINTER_PROBE, str(pointer), kind],
+        [sys.executable, "-I", "-B", "-c", _POINTER_PROBE, str(pointer), kind],
         workspace=directory, shell=False, environment=environment,
         protected_paths=protected_paths, read_only_worktree_root=candidate,
         read_only_git_metadata_roots=git_roots,
@@ -164,7 +164,7 @@ def resolve_stock_worktree(
     _verify_pointer_provenance(marker, git_directory, common, directory, candidate,
                                environment, isolated_home, protected_paths, timeout)
     command, child_env = build_restricted_process_command(
-        [sys.executable, "-I", "-c", _PROBE, str(marker)],
+        [sys.executable, "-I", "-B", "-c", _PROBE, str(marker)],
         workspace=directory, shell=False, environment=environment,
         protected_paths=protected_paths, read_only_worktree_root=candidate,
         read_only_git_metadata_roots=git_roots,

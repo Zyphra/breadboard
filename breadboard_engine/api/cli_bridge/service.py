@@ -1435,7 +1435,7 @@ class SessionService:
                 registry=self.registry,
                 repository=child_repository,
                 adapter_factories=(ProcessExecutionAdapter,),
-                adapters=(RayJobAdapter(child_orchestrator),),
+                adapters=(RayJobAdapter(child_orchestrator, managed_local=self._managed_state_paths is not None),),
             )
         if durable_child_reconciler is not None and any(
             not callable(getattr(durable_child_reconciler, method, None))

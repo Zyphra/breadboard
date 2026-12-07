@@ -4,6 +4,10 @@ Implementation modules live in their owning packages; this module exposes only
 the small construction and provider-routing interface retained for consumers.
 """
 
+import sys
+
+sys.dont_write_bytecode = True
+
 from typing import TYPE_CHECKING
 
 __all__ = [

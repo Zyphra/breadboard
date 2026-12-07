@@ -1758,6 +1758,11 @@ def test_direct_nonleaf_cancel_waits_for_descendant_settlement(
     assert adapter.canceled == [grandchild.execution_target_ref]
 
     adapter.descendant_ready = True
+    with pytest.raises(ExpectedRevisionConflict, match="stale child recovery reference"):
+        factory.reconcile(f"child://{child.child_session_id}/attempt/stale")
+    assert factory._record_state(child.child_session_id) == pending
+    assert factory._record_state(grandchild.child_session_id).terminal_count == 0
+    assert adapter.canceled == [grandchild.execution_target_ref]
     settled = factory.reconcile(child.recovery_ref)
     assert settled.terminal_outcome == "canceled"
     assert factory._record_state(grandchild.child_session_id).terminal_outcome == "canceled"
@@ -4366,6 +4371,30 @@ def test_ray_completed_result_uses_custom_artifact_store(tmp_path: Path) -> None
         str(artifact_payload["media_type"]),
     )
     assert custom_store.read(artifact) == b"custom ray actor output"
+
+
+@pytest.mark.parametrize(("ref", "metadata"), [
+    ("job:expected", None), ("job:expected", {}),
+    ("job:expected", {"job": {"job_id": "different"}}),
+    ("expected", {"job": {"job_id": "expected"}}),
+    ("job:", {"job": {"job_id": ""}}),
+    ("job: ", {"job": {"job_id": " "}}),
+    (123, {"job": {"job_id": "123"}}),
+])
+def test_ray_recovery_rejects_invalid_record_before_actor_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: object, metadata: object
+) -> None:
+    import ray
+    from breadboard_engine.orchestration import MultiAgentOrchestrator, TeamConfig
+
+    adapter = RayJobAdapter(MultiAgentOrchestrator(TeamConfig("invalid-recovery")))
+    adapter.bind_workspace(tmp_path)
+
+    def unexpected_discovery(*args, **kwargs):
+        pytest.fail("actor discovery can initialize Ray; invalid recovery must stay offline")
+
+    monkeypatch.setattr(ray, "get_actor", unexpected_discovery)
+    assert adapter.recover({"ref": ref, "metadata": metadata}) is None
 
 
 def test_ray_cancel_signal_failure_retains_recovery_state(tmp_path: Path) -> None:

@@ -1,7 +1,7 @@
 // GENERATED FILE - do not edit by hand.
 // generator: scripts/dev/generate_ts_sdk.py (deterministic, in-process, no network)
 // openapi-schema-sha256: e4585569fae8815fec644d8e58055df0ea6ffff3c892fceedc90c118014434c5
-// app-source-sha256: ac1a7c0ae2186350a40d42d98da61f6dac71786810d0b1146cd02ec524b54231
+// app-source-sha256: 1ae223a1d9315fa4b5541f9537fd787a6b2cdbdff523d76bd6fad41c7cef9027
 
 export interface RouteEntry { path: string; method: string; operationId: string }
 
