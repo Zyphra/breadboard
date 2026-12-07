@@ -14,7 +14,7 @@ on:
 jobs:
   e4_target_drift_audit:
     name: E4 target drift audit
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
 
@@ -53,7 +53,7 @@ jobs:
               "aligned_count": 0,
               "error_count": 0
             }
-            JSON
+          JSON
             exit 0
           fi
           python scripts/research/parity/audit_e4_target_drift.py \
